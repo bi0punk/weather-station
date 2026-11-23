@@ -18,6 +18,7 @@ MYSQL_HOST = os.getenv("MYSQL_HOST", "localhost")
 MYSQL_DB = os.getenv("MYSQL_DB", "sensor_esp")
 MYSQL_USER = os.getenv("MYSQL_USER", "dba_user")
 MYSQL_PASSWORD = os.getenv("MYSQL_PASSWORD", "")
+ALLOWED_TABLES = {"datos_sensor_dht22", "datos_sensor_dht11"}
 
 if not MYSQL_PASSWORD:
     print("[WARN] MYSQL_PASSWORD no está definida. Conectando sin contraseña.")
@@ -25,11 +26,50 @@ if not MYSQL_PASSWORD:
 
 
 def read_csv_data(filename):
+    candidates = [filename]
+    if filename.endswith(".csv") and not filename.endswith("_backup.csv"):
+        candidates.append(f"{filename[:-4]}_backup.csv")
+    for candidate in candidates:
+        try:
+            with open(f"data/{candidate}") as f:
+                return list(csv.DictReader(f))
+        except FileNotFoundError:
+            continue
+    return []
+
+
+def read_db_data(table_name, limit=100):
+    if table_name not in ALLOWED_TABLES:
+        raise ValueError(f"Table {table_name} not allowed")
     try:
-        with open(f"data/{filename}") as f:
-            return list(csv.DictReader(f))
-    except FileNotFoundError:
-        return []
+        connection = mysql.connector.connect(
+            host=MYSQL_HOST,
+            database=MYSQL_DB,
+            user=MYSQL_USER,
+            password=MYSQL_PASSWORD
+        )
+        if connection.is_connected():
+            cursor = connection.cursor()
+            cursor.execute(
+                f"SELECT fecha, temperatura, humedad FROM {table_name} "
+                "ORDER BY id DESC LIMIT %s",
+                (limit,),
+            )
+            rows = [
+                {
+                    'Fecha': fecha.strftime("%Y-%m-%d %H:%M:%S")
+                    if hasattr(fecha, "strftime") else str(fecha),
+                    'Temperatura (°C)': temperatura,
+                    'Humedad (%)': humedad,
+                }
+                for fecha, temperatura, humedad in cursor.fetchall()
+            ]
+            cursor.close()
+            connection.close()
+            return rows
+    except Error as e:
+        print(f"Error al leer de la base de datos: {e}")
+    return []
 
 
 def save_to_csv(data, filename):
@@ -52,8 +92,7 @@ def save_to_db(data, table_name):
         )
         if connection.is_connected():
             cursor = connection.cursor()
-            allowed_tables = {"datos_sensor_dht22", "datos_sensor_dht11"}
-            if table_name not in allowed_tables:
+            if table_name not in ALLOWED_TABLES:
                 raise ValueError(f"Table {table_name} not allowed")
             insert_query = f"INSERT INTO {table_name} (fecha, temperatura, humedad) VALUES (%s, %s, %s)"
             cursor.execute(insert_query, (data['Fecha'], data['Temperatura (°C)'], data['Humedad (%)']))
@@ -125,10 +164,32 @@ def datos_sensor():
         return 'Datos recibidos y almacenados con éxito.'
 
 
+@app.route('/sensor', methods=['POST'])
+def sensor():
+    """Compatibilidad con el firmware de un solo sensor (sensor.ino)."""
+    data = request.get_json(silent=True) or {}
+    temperatura = data.get('temperature')
+    if temperatura is None:
+        return "Datos incompletos", 400
+
+    fecha_hora_formateada = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    registro = {
+        'Sensor': 'Exterior',
+        'Temperatura (°C)': temperatura,
+        'Humedad (%)': None,
+        'Fecha': fecha_hora_formateada,
+    }
+
+    if not save_to_db(registro, 'datos_sensor_dht22'):
+        save_to_csv(registro, 'datos_sensor_dht22_backup.csv')
+
+    return 'Datos recibidos y almacenados con éxito.'
+
+
 @app.route('/')
 def index():
-    data_dht22 = read_csv_data('datos_sensor_dht22.csv')
-    data_dht11 = read_csv_data('datos_sensor_dht11.csv')
+    data_dht22 = read_db_data('datos_sensor_dht22') or read_csv_data('datos_sensor_dht22.csv')
+    data_dht11 = read_db_data('datos_sensor_dht11') or read_csv_data('datos_sensor_dht11.csv')
     return render_template('index.html', data_dht22=data_dht22, data_dht11=data_dht11)
 
 

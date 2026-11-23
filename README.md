@@ -26,23 +26,24 @@ Sistema de monitoreo de temperatura y humedad. Recibe datos de sensores DHT22/DH
 
 - Soporte dual de sensores (DHT22 exterior, DHT11 interior)
 - Almacenamiento en MySQL con respaldo automático a CSV
-- Dashboard web con DataTables (ordenamiento, búsqueda, paginación)
+- Dashboard web con DataTables (ordenamiento, búsqueda, paginación); lee MySQL y cae a los CSV de respaldo si la conexión falla
 - Salida de consola con PrettyTable y colorama
-- Firmware Arduino incluido (`sensor.ino`)
+- Firmware Arduino incluido (`sensor.ino`) para un único sensor
 - Protección contra SQL injection via whitelist de nombres de tabla
 
 ## Arquitectura
 
 ```mermaid
 flowchart TD
-  A[Arduino/ESP32 con sensor.ino] -->|POST /datos_sensor/ JSON| F[app.py Flask]
+  A[Arduino/ESP32 con sensor.ino<br/>un sensor] -->|POST /sensor JSON| F[app.py Flask]
+  E[ESP32/cliente dual] -->|POST /datos_sensor/ JSON| F
   F -->|temperatura_dht22 / humedad_dht22| DB22[MySQL: datos_sensor_dht22]
   F -->|temperatura_dht11 / humedad_dht11| DB11[MySQL: datos_sensor_dht11]
   DB22 -->|falla conexión| CSV22[data/datos_sensor_dht22_backup.csv]
   DB11 -->|falla conexión| CSV11[data/datos_sensor_dht11_backup.csv]
-  F -->|lectura CSV| UI[Web UI / index.html + DataTables]
-  DB22 -->|GET /| UI
-  DB11 -->|GET /| UI
+  F -->|GET / lee MySQL| UI[Web UI / index.html + DataTables]
+  CSV22 -->|si MySQL falla| UI
+  CSV11 -->|si MySQL falla| UI
 ```
 
 ## Stack
@@ -88,7 +89,9 @@ Abre `http://localhost:8000` para ver el dashboard.
 
 ## Uso
 
-El servidor escucha en `0.0.0.0:8000` (configurable con `FLASK_HOST`/`FLASK_PORT`) y recibe POSTs de los sensores en `/datos_sensor/`. El firmware `sensor.ino` está escrito para Ethernet Shield y POST a `/sensor` (una única temperatura).
+El servidor escucha en `0.0.0.0:8000` (configurable con `FLASK_HOST`/`FLASK_PORT`) y recibe POSTs de los sensores en `/datos_sensor/`. El firmware `sensor.ino` está escrito para Ethernet Shield y publica un único sensor en `/sensor` (puerto 8000): la temperatura se guarda como DHT22 exterior con humedad vacía.
+
+Sin MySQL disponible, la app sigue arrancando y guarda en `data/datos_sensor_*_backup.csv`; el dashboard muestra esos respaldos.
 
 ## Configuración
 
@@ -101,7 +104,7 @@ Crea `.env` desde `.env.example`:
 | `MYSQL_USER` | `dba_user` | Usuario de la base de datos |
 | `MYSQL_PASSWORD` | — | Contraseña del usuario |
 | `FLASK_HOST` | `0.0.0.0` | Host de escucha de Flask |
-| `FLASK_PORT` | `8000` | Puerto de Flask |
+| `FLASK_PORT` | `8000` | Puerto de Flask (el firmware `sensor.ino` usa `8000`) |
 
 Si `MYSQL_PASSWORD` no está definida arranca con un warning (conexión sin contraseña, solo para desarrollo).
 
@@ -110,9 +113,10 @@ Si `MYSQL_PASSWORD` no está definida arranca con un warning (conexión sin cont
 | Método | Endpoint        | Descripción |
 |--------|-----------------|-------------|
 | `POST` | `/datos_sensor/`| Recibe JSON de sensores (DHT22 + DHT11) |
+| `POST` | `/sensor`       | Recibe `{"temperature": <float>}` del firmware de un solo sensor |
 | `GET`  | `/`             | Dashboard web con los datos |
 
-El JSON de `/datos_sensor/` espera las claves `temperatura_dht22`, `humedad_dht22`, `temperatura_dht11` y `humedad_dht11`. Devuelve `400` si faltan claves.
+El JSON de `/datos_sensor/` espera las claves `temperatura_dht22`, `humedad_dht22`, `temperatura_dht11` y `humedad_dht11`. Devuelve `400` si faltan claves. `/sensor` espera `temperature` y devuelve `400` si falta.
 
 ## Base de datos
 
@@ -123,6 +127,8 @@ CREATE TABLE datos_sensor_dht11 (id INT AUTO_INCREMENT PRIMARY KEY, fecha DATETI
 ```
 
 Solo las tablas `datos_sensor_dht22` y `datos_sensor_dht11` están permitidas (whitelist).
+
+El dashboard (`GET /`) consulta las últimas 100 filas de cada tabla MySQL. Si la conexión falla, lee `data/datos_sensor_dht22.csv` y `data/datos_sensor_dht11.csv`, y si tampoco existen, sus variantes `*_backup.csv` generadas por el fallback de escritura.
 
 ## Seguridad
 

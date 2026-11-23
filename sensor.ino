@@ -47,11 +47,11 @@ void loop() {
       Serial.println(jsonString);
 
       if (useFirstIP) {
-        if (!client.connect(server1, 5000)) {
+        if (!client.connect(server1, 8000)) {
           useFirstIP = false;
         }
       } else {
-        if (!client.connect(server2, 5000)) {
+        if (!client.connect(server2, 8000)) {
           useFirstIP = true;
         }
       }
